@@ -15,4 +15,5 @@ This roadmap tracks release priorities. See [PLAN.md](PLAN.md) for implementatio
 | --- | --- | --- |
 | Diff review | v0.1 lists changed files and links the saved original and winner by path. | Review the winner file by file in a dedicated viewer. Apply the reviewed run only if the files match the preview. |
 | Run statistics | v0.1 shows the result of each run and retains local run records. | Compare runs against the same benchmark version. Report new trials and cache hits separately. |
+| Harbor recipes | Explore how to find and reuse well-tested Harbor tasks shared by other authors. | Reuse a published task in an hgepa benchmark. Record its source, version, and setup requirements. |
 | More agents and optimization strategies | The core workflow uses one player. | Validate the core workflow before comparing more players or adding search strategies. |
