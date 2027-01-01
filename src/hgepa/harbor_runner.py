@@ -48,6 +48,16 @@ class TrialRunner(Protocol):
 _COPY_IGNORE_NAMES = frozenset({".git", "__pycache__", ".DS_Store", ".venv"})
 
 
+def stage_exclude_paths(config: HgepaConfig) -> tuple[Path, ...]:
+    """Paths that must never be copied into candidate staging or hashed into cache."""
+    return (
+        config.optimize.runs_dir,
+        config.bench.dir,
+        config.bench.lock_file,
+        config.config_path,
+    )
+
+
 def _resolve_excluded_dirs(
     dest_dir: Path | None = None,
     exclude_dirs: Sequence[Path] | None = None,
@@ -352,7 +362,7 @@ class HarborTrialRunner:
         run_dir: Path,
         trial_label: str,
     ) -> TrialResult:
-        exclude_dirs = (self.config.optimize.runs_dir,)
+        exclude_dirs = stage_exclude_paths(self.config)
         cand_digest = staged_candidate_hash(
             candidate,
             base_target=self.config.project.target,

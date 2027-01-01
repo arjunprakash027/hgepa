@@ -15,6 +15,7 @@ import gepa
 from gepa.core.adapter import EvaluationBatch, GEPAAdapter
 from gepa.utils.stop_condition import MaxMetricCallsStopper, ScoreThresholdStopper
 
+from hgepa.clean import mark_run_dir
 from hgepa.coach import Coach, create_coach
 from hgepa.config import HgepaConfig, TaskSpec, discover_tasks, load_seed_candidate
 from hgepa.harbor_runner import (
@@ -23,6 +24,7 @@ from hgepa.harbor_runner import (
     TrialResult,
     TrialRunner,
     materialize_candidate,
+    stage_exclude_paths,
     staged_candidate_hash,
 )
 from hgepa.herdr_space import (
@@ -334,6 +336,7 @@ def run_baseline(
     run_id = make_run_id("baseline")
     run_dir = config.optimize.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    mark_run_dir(run_dir)
 
     quota_before = snapshot_agent_quota() if use_quota else None
     t0 = time.monotonic()
@@ -348,7 +351,7 @@ def run_baseline(
         run_dir=run_dir,
         verify_lock_fn=verify_fn,
         base_target=config.project.target,
-        exclude_dirs=(config.optimize.runs_dir,),
+        exclude_dirs=stage_exclude_paths(config),
     )
     batch_res = adapter.evaluate(val_tasks, seed_candidate, capture_traces=False)
     val_score = sum(batch_res.scores) / len(batch_res.scores)
@@ -428,6 +431,7 @@ def run_optimize(
     run_id = make_run_id("run", name=display_name)
     run_dir = config.optimize.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    mark_run_dir(run_dir)
 
     space_session: HerdrSpaceSession | None = None
     if coach is None and resolved_mode == "hc":
@@ -462,7 +466,7 @@ def run_optimize(
         run_dir=run_dir,
         verify_lock_fn=_verify_run_lock,
         base_target=config.project.target,
-        exclude_dirs=(config.optimize.runs_dir,),
+        exclude_dirs=stage_exclude_paths(config),
         max_calls=config.optimize.max_calls,
         minibatch_size=minibatch_size,
         val_task_ids=frozenset(t.task_id for t in val_tasks),

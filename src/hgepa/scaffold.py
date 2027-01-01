@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
 
 from hgepa.config import VALID_COACH_CLIS, VALID_PLAYER_AGENTS
+
+DEFAULT_PLAYER_MODELS: dict[str, str] = {
+    "codex": "gpt-5.3-codex",
+}
 
 TASK_TOML_TEMPLATE = """schema_version = "1.3"
 artifacts = []
@@ -66,25 +71,25 @@ awk -v p="$PASS" -v t="$TOTAL" 'BEGIN { printf "%.4f\\n", (t > 0 ? p / t : 0.0) 
 """
 
 OPTIMIZE_TOML_TEMPLATE = """[project]
-name = "{name}"
-target = "{target}"
+name = {name}
+target = {target}
 editable = [{editable_list}]
-mount_target = "{mount_target}"
+mount_target = {mount_target}
 
 [bench]
 dir = "bench"
 lock_file = "bench.lock.sha256"
 
 [player]
-agent = "{agent}"
-model = ""
+agent = {agent}
+model = {player_model}
 n_concurrent = 1
 timeout_sec = 600
 extra_args = []
 
 [coach]
-mode = "{coach_mode}"
-cli = "{coach_cli}"
+mode = {coach_mode}
+cli = {coach_cli}
 model = ""
 timeout_sec = 300
 
@@ -145,6 +150,7 @@ def scaffold_benchmark(
     *,
     name: str | None = None,
     agent: str = "codex",
+    player_model: str | None = None,
     coach_cli: str = "codex",
     coach_mode: str = "",
     editable: list[str] | None = None,
@@ -167,22 +173,24 @@ def scaffold_benchmark(
         target_resolved.stem if target_resolved.is_file() else target_resolved.name
     )
     editable_files = editable or _detect_editable(target_resolved)
-    editable_toml = ", ".join(f'"{p}"' for p in editable_files)
-    mount_target = (
-        f"/root/.agents/skills/{proj_name}"
-        if "SKILL.md" in editable_files
-        else f"/workspace/target/{proj_name}"
+    editable_toml = ", ".join(json.dumps(p) for p in editable_files)
+    # Leave mount_target empty for SKILL.md targets so Harbor's native --skill
+    # flag registers the skill with the selected player agent.
+    mount_target = "" if "SKILL.md" in editable_files else f"/workspace/target/{proj_name}"
+    resolved_player_model = (
+        player_model if player_model is not None else DEFAULT_PLAYER_MODELS.get(agent, "")
     )
 
     config_path.write_text(
         OPTIMIZE_TOML_TEMPLATE.format(
-            name=proj_name,
-            target=str(target_resolved),
+            name=json.dumps(proj_name),
+            target=json.dumps(str(target_resolved)),
             editable_list=editable_toml,
-            mount_target=mount_target,
-            agent=agent,
-            coach_mode=coach_mode,
-            coach_cli=coach_cli,
+            mount_target=json.dumps(mount_target),
+            agent=json.dumps(agent),
+            player_model=json.dumps(resolved_player_model),
+            coach_mode=json.dumps(coach_mode),
+            coach_cli=json.dumps(coach_cli),
         ),
         encoding="utf-8",
     )

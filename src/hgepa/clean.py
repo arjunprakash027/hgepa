@@ -6,13 +6,23 @@ import shutil
 import subprocess
 from pathlib import Path
 
+RUN_MARKER_FILENAME = ".hgepa-run"
+
+
+def mark_run_dir(run_dir: Path) -> Path:
+    """Write an ownership marker inside an hgepa-managed run directory."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    marker = run_dir / RUN_MARKER_FILENAME
+    marker.write_text("hgepa-run\n", encoding="utf-8")
+    return marker
+
 
 def clean_runs(runs_dir: Path, *, keep: int = 0) -> list[Path]:
-    """Remove old run directories under .runs/, preserving history.jsonl."""
+    """Remove old hgepa-owned run directories under .runs/, preserving history.jsonl and unrelated dirs."""
     if not runs_dir.is_dir():
         return []
     run_dirs = sorted(
-        (p for p in runs_dir.iterdir() if p.is_dir()),
+        (p for p in runs_dir.iterdir() if p.is_dir() and (p / RUN_MARKER_FILENAME).is_file()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )

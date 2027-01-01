@@ -166,7 +166,19 @@ def run_preflight(
     else:
         results.append(CheckResult("disk", "ok", f"{free_gb:.1f} GB free"))
 
-    # 7. Coach CLI & auth check
+    # 7. Player model, Coach CLI & auth check
+    if config.player.agent == "codex":
+        if config.player.model:
+            results.append(CheckResult("player-model", "ok", config.player.model))
+        else:
+            results.append(
+                CheckResult(
+                    "player-model",
+                    "fail",
+                    "player.model is required for Harbor codex (set player.model in optimize.toml)",
+                )
+            )
+
     coach_cli = config.coach.cli
     if which_fn(coach_cli):
         results.append(CheckResult("coach-cli", "ok", f"{coach_cli} available"))
@@ -175,27 +187,72 @@ def run_preflight(
             CheckResult("coach-cli", "warn", f"coach CLI {coach_cli!r} not found in PATH")
         )
 
-    auth_env_hints = {
-        "codex": ("OPENAI_API_KEY",),
-        "claude": ("ANTHROPIC_API_KEY",),
-        "claude-code": ("ANTHROPIC_API_KEY",),
-        "agy": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
-        "antigravity-cli": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
-        "pi": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
-    }
-    needed_envs = auth_env_hints.get(config.player.agent, ())
-    if needed_envs:
-        present = [k for k in needed_envs if os.environ.get(k)]
-        if present:
-            results.append(CheckResult("auth", "ok", f"env {', '.join(present)} set"))
+    if config.player.agent == "codex":
+        auth_json_path = os.environ.get("CODEX_AUTH_JSON_PATH", "").strip()
+        force_auth_json = os.environ.get("CODEX_FORCE_AUTH_JSON", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        default_auth_json = Path.home() / ".codex" / "auth.json"
+        if auth_json_path:
+            if Path(auth_json_path).expanduser().is_file():
+                results.append(CheckResult("auth", "ok", f"CODEX_AUTH_JSON_PATH={auth_json_path}"))
+            else:
+                results.append(
+                    CheckResult(
+                        "auth",
+                        "fail",
+                        f"CODEX_AUTH_JSON_PATH points to missing file: {auth_json_path}",
+                    )
+                )
+        elif force_auth_json:
+            if default_auth_json.is_file():
+                results.append(
+                    CheckResult("auth", "ok", f"CODEX_FORCE_AUTH_JSON -> {default_auth_json}")
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        "auth",
+                        "fail",
+                        f"CODEX_FORCE_AUTH_JSON is set but {default_auth_json} does not exist",
+                    )
+                )
+        elif os.environ.get("OPENAI_API_KEY"):
+            results.append(CheckResult("auth", "ok", "env OPENAI_API_KEY set"))
         else:
             results.append(
                 CheckResult(
                     "auth",
-                    "ok",
-                    f"using local CLI login for {config.player.agent} (no {', '.join(needed_envs)} env override)",
+                    "fail",
+                    "Harbor codex requires OPENAI_API_KEY, CODEX_FORCE_AUTH_JSON=1 "
+                    "(with ~/.codex/auth.json), or CODEX_AUTH_JSON_PATH",
                 )
             )
+    else:
+        auth_env_hints = {
+            "claude": ("ANTHROPIC_API_KEY",),
+            "claude-code": ("ANTHROPIC_API_KEY",),
+            "agy": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+            "antigravity-cli": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+            "pi": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"),
+        }
+        needed_envs = auth_env_hints.get(config.player.agent, ())
+        if needed_envs:
+            present = [k for k in needed_envs if os.environ.get(k)]
+            if present:
+                results.append(CheckResult("auth", "ok", f"env {', '.join(present)} set"))
+            else:
+                results.append(
+                    CheckResult(
+                        "auth",
+                        "warn",
+                        f"unverified: no {', '.join(needed_envs)} set; Harbor container auth "
+                        f"for {config.player.agent} was not verified",
+                    )
+                )
 
     if config.coach.mode == "hc" and not which_fn("hc"):
         results.append(CheckResult("herdr", "fail", "hc CLI not found for coach.mode='hc'"))
