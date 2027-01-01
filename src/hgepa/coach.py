@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import time
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,6 +106,59 @@ def build_reflection_prompt(
     return "\n".join(sections) + "\n"
 
 
+def _prepare_codex_home(coach_workdir: Path) -> Path:
+    """Create a writable isolated CODEX_HOME inside coach_workdir with auth and clean config.
+
+    Copies `auth.json` and safe model defaults from the user's CODEX_HOME, strips hooks/plugins
+    that trigger interactive review modals under a new CODEX_HOME path, and trusts `coach_workdir`.
+    """
+    resolved_workdir = coach_workdir.resolve()
+    codex_home = (resolved_workdir / "codex-home").resolve()
+    codex_home.mkdir(parents=True, exist_ok=True)
+    src_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+
+    preserved_lines: list[str] = []
+    if src_home.is_dir():
+        auth_src = src_home / "auth.json"
+        if auth_src.is_file():
+            shutil.copy2(auth_src, codex_home / "auth.json")
+        cfg_src = src_home / "config.toml"
+        if cfg_src.is_file():
+            try:
+                parsed = tomllib.loads(cfg_src.read_text(encoding="utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                parsed = {}
+            for key in ("model", "model_reasoning_effort", "model_provider"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    preserved_lines.append(f"{key} = {json.dumps(val)}")
+
+    preserved_lines.extend(
+        [
+            "",
+            f"[projects.{json.dumps(str(resolved_workdir))}]",
+            'trust_level = "trusted"',
+            "",
+        ]
+    )
+    (codex_home / "config.toml").write_text("\n".join(preserved_lines), encoding="utf-8")
+    return codex_home
+
+
+def _remove_coach_artifacts(coach_workdir: Path, profile_path: Path) -> None:
+    """Keep only reflection input/output; remove coach runtime state and sandbox profile."""
+    shutil.rmtree(coach_workdir, ignore_errors=True)
+    profile_path.unlink(missing_ok=True)
+
+
+def _has_complete_handoff(raw_text: str, components_to_update: list[str]) -> bool:
+    """Return True iff every requested component has a complete <<<FILE>>>...<<<END_FILE>>> block."""
+    if not raw_text.strip() or not components_to_update:
+        return False
+    found = {match.group("path").strip() for match in FILE_BLOCK_RE.finditer(raw_text)}
+    return all(comp in found for comp in components_to_update)
+
+
 def parse_coach_output(
     raw_text: str,
     components_to_update: list[str],
@@ -179,6 +235,22 @@ class HeadlessCoach:
         prompt = build_reflection_prompt(candidate, reflective_dataset, components_to_update)
         in_path.write_text(prompt, encoding="utf-8")
 
+        try:
+            return self._propose_inner(
+                prompt, candidate, components_to_update, idx, out_path, coach_workdir
+            )
+        finally:
+            _remove_coach_artifacts(coach_workdir, self.run_dir / f"reflect-{idx}.sb")
+
+    def _propose_inner(
+        self,
+        prompt: str,
+        candidate: dict[str, str],
+        components_to_update: list[str],
+        idx: int,
+        out_path: Path,
+        coach_workdir: Path,
+    ) -> dict[str, str]:
         cmd, stdin_text = self._build_cmd(prompt)
         try:
             sandboxed = wrap_write_isolated_command(
@@ -190,6 +262,10 @@ class HeadlessCoach:
         except SandboxUnavailableError as exc:
             raise CoachError(str(exc)) from exc
 
+        run_env = dict(sandboxed.env)
+        if self.config.cli == "codex":
+            run_env["CODEX_HOME"] = str(_prepare_codex_home(coach_workdir))
+
         try:
             proc = subprocess.run(
                 sandboxed.argv,
@@ -199,7 +275,7 @@ class HeadlessCoach:
                 timeout=self.config.timeout_sec,
                 check=False,
                 cwd=sandboxed.cwd,
-                env=sandboxed.env,
+                env=run_env,
             )
         except FileNotFoundError as exc:
             raise CoachError(f"Coach CLI not found: {self.config.cli}") from exc
@@ -229,7 +305,7 @@ class HerdrCoach:
         cli = self.config.cli
         model = self.config.model
         if cli == "codex":
-            cmd = ["codex", "--no-daemon", "--full-auto"]
+            cmd = ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
             if model:
                 cmd.extend(["-m", model])
             cmd.append(brief)
@@ -297,11 +373,18 @@ class HerdrCoach:
         except SandboxUnavailableError as exc:
             raise CoachError(str(exc)) from exc
 
-        isolated_cmd = [
-            "env",
+        env_overrides = [
             f"TMPDIR={sandboxed.env['TMPDIR']}",
             f"TEMP={sandboxed.env['TEMP']}",
             f"TMP={sandboxed.env['TMP']}",
+        ]
+        if self.config.cli == "codex":
+            codex_home = _prepare_codex_home(coach_workdir)
+            env_overrides.append(f"CODEX_HOME={codex_home}")
+
+        isolated_cmd = [
+            "env",
+            *env_overrides,
             *sandboxed.argv,
         ]
         launch_cmd = [
@@ -317,11 +400,13 @@ class HerdrCoach:
             launch_cmd.extend(["--label", f"herdr.space={self.space_id}"])
         launch_cmd.extend(["--", *isolated_cmd])
 
-        def _read_handoff() -> str:
+        def _read_handoff(*, require_complete: bool = True) -> str:
             for candidate_out in (handoff_out, out_path):
                 if candidate_out.is_file():
                     text = candidate_out.read_text(encoding="utf-8")
-                    if text.strip():
+                    if not text.strip():
+                        continue
+                    if not require_complete or _has_complete_handoff(text, components_to_update):
                         return text
             return ""
 
@@ -397,17 +482,20 @@ class HerdrCoach:
                     check=False,
                 )
 
-        raw_out = _read_handoff()
-        if not raw_out:
-            raise CoachError(
-                f"Herdr coach pane {pane_name!r} finished without writing {handoff_out}"
-            )
+        try:
+            raw_out = _read_handoff(require_complete=False)
+            if not raw_out:
+                raise CoachError(
+                    f"Herdr coach pane {pane_name!r} finished without writing {handoff_out}"
+                )
 
-        out_path.write_text(raw_out, encoding="utf-8")
-        proposed = parse_coach_output(raw_out, components_to_update, candidate)
-        if self.space_session is not None:
-            self.space_session.record_proposal(idx, candidate, proposed)
-        return proposed
+            out_path.write_text(raw_out, encoding="utf-8")
+            proposed = parse_coach_output(raw_out, components_to_update, candidate)
+            if self.space_session is not None:
+                self.space_session.record_proposal(idx, candidate, {**candidate, **proposed})
+            return proposed
+        finally:
+            _remove_coach_artifacts(coach_workdir, self.run_dir / f"reflect-{idx}.sb")
 
 
 def create_coach(
