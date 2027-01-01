@@ -1,0 +1,31 @@
+version: '3'
+
+tasks:
+  hooks:install:
+    desc: Enable the Ruff pre-commit hook for this checkout
+    cmds:
+      - git config --local hook.hgepa-ruff.command "uvx pre-commit@4.7.0 run"
+      - git config --local hook.hgepa-ruff.event pre-commit
+
+  lint:
+    desc: Run ruff lint and format check
+    cmds:
+      - uv run --locked ruff check .
+      - uv run --locked ruff format --check src tests
+
+  format:
+    desc: Format code with ruff
+    cmds:
+      - uv run ruff format src tests
+      - uv run ruff check --fix src tests
+
+  test:
+    desc: Run pytest test suite
+    cmds:
+      - uv run --locked pytest
+
+  check:
+    desc: Run all checks (ruff + pytest)
+    deps:
+      - lint
+      - test
